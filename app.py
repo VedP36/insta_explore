@@ -11,6 +11,34 @@ app = Flask(__name__)
 CORS(app)
 loader = instaloader.Instaloader()
 
+def configure_ig_session(instaloader_instance):
+    raw_sessionid = (os.environ.get("IG_SESSIONID") or "").strip()
+    if not raw_sessionid:
+        return False
+
+    sessionid = unquote(raw_sessionid)
+    csrftoken = (os.environ.get("IG_CSRFTOKEN") or "").strip()
+    ds_user_id = (os.environ.get("IG_DS_USER_ID") or "").strip()
+    username = (os.environ.get("IG_USERNAME") or "").strip().lstrip("@")
+
+    if not ds_user_id and ":" in sessionid:
+        candidate = sessionid.split(":", 1)[0]
+        if candidate.isdigit():
+            ds_user_id = candidate
+
+    cookies = instaloader_instance.context._session.cookies
+    cookies.set("sessionid", sessionid, domain=".instagram.com", path="/")
+    if ds_user_id:
+        cookies.set("ds_user_id", ds_user_id, domain=".instagram.com", path="/")
+    if csrftoken:
+        cookies.set("csrftoken", csrftoken, domain=".instagram.com", path="/")
+        instaloader_instance.context._session.headers["X-CSRFToken"] = csrftoken
+
+    instaloader_instance.context.username = username or ds_user_id or "session_user"
+    return True
+
+IG_SESSION_CONFIGURED = configure_ig_session(loader)
+
 SHORTCODE_RE = re.compile(r"(?<!/share)/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
 SHARE_RE = re.compile(r"/share/(?:(?:p|reel|reels)/)?([A-Za-z0-9_-]+)")
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,30}$")
@@ -183,6 +211,20 @@ def fetch_post():
             "owner": owner_info,
             "meta": meta,
         })
+    except instaloader.exceptions.LoginRequiredException:
+        if IG_SESSION_CONFIGURED:
+            return jsonify({
+                "error": (
+                    "Instagram redirected to login — your session cookie may be expired or flagged. "
+                    "Update IG_SESSIONID (and IG_CSRFTOKEN) in Render Environment Variables."
+                )
+            }), 401
+        return jsonify({
+            "error": (
+                "Instagram redirected to login from this server IP. "
+                "Add IG_SESSIONID (from a secondary account) in Render Environment Variables."
+            )
+        }), 401
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -261,7 +303,7 @@ def translate_caption():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify({"status": "ok"}), 200
+    return jsonify({"status": "ok", "auth_configured": IG_SESSION_CONFIGURED}), 200
 
 @app.route("/api/proxy")
 def proxy_media():

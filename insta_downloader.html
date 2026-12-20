@@ -1342,7 +1342,7 @@
                 </div>
                 <div>
                     <div class="brand-title">InstaGrab</div>
-                    <div class="brand-sub">Local Downloader &amp; Translator</div>
+                    <div class="brand-sub">Post &amp; Reel Downloader</div>
                 </div>
             </a>
 
@@ -1569,7 +1569,7 @@
         </main>
 
         <footer class="site-footer">
-            Runs locally on your machine · For public Instagram posts, reels &amp; carousels
+            For public Instagram posts, reels &amp; carousels · Caption Translator
         </footer>
     </div>
 
@@ -1994,7 +1994,13 @@
                     loadFullProfile(currentOwner.username);
                 }
             } catch (err) {
-                setStatus(`${err.message}. Make sure your local backend server is running.`, 'error');
+                const isNetworkErr = err instanceof TypeError;
+                setStatus(
+                    isNetworkErr
+                        ? `Could not reach the backend server (${err.message}). Please try again in a moment.`
+                        : err.message,
+                    'error'
+                );
             } finally {
                 btn.disabled = false;
                 label.textContent = 'Fetch Post';
