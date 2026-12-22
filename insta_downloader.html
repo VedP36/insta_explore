@@ -1540,11 +1540,9 @@
                     <div class="gallery-actions">
                         <button id="downloadImagesBtn" class="btn-secondary" style="padding: 10px 15px; font-size: 0.84rem; display:none;" onclick="downloadAllImages()">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                                <rect x="3" y="3" width="18" height="18" rx="2" />
-                                <circle cx="8.5" cy="8.5" r="1.5" />
-                                <polyline points="21 15 16 10 5 21" />
+                                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
                             </svg>
-                            <span id="downloadImagesLabel">Download All Images</span>
+                            <span id="downloadImagesLabel">Download Images Folder</span>
                         </button>
                         <button id="downloadImagesZipBtn" class="btn-secondary" style="padding: 10px 15px; font-size: 0.84rem; display:none;" onclick="downloadImagesZip()">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -2527,6 +2525,19 @@
             });
         }
 
+        function getPostFolderName() {
+            const raw = currentOwner && currentOwner.username
+                ? `${currentOwner.username}_${currentShortcode}`
+                : (currentShortcode || 'instagram_post');
+            return raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'instagram_post';
+        }
+
+        function formatSlideFilename(idx, ext) {
+            const width = currentMedia.length >= 10 ? 2 : 1;
+            const num = String(idx + 1).padStart(width, '0');
+            return `${currentShortcode}_${num}.${ext}`;
+        }
+
         async function downloadAllImages() {
             const images = currentMedia
                 .map((item, idx) => ({ item, idx }))
@@ -2534,46 +2545,81 @@
             if (!images.length) return;
 
             const label = document.getElementById('downloadImagesLabel');
-            setBulkButtonsDisabled(true);
-            try {
-                for (let i = 0; i < images.length; i++) {
-                    const { item, idx } = images[i];
-                    label.textContent = `Saving ${i + 1}/${images.length}...`;
-                    const res = await fetch(resolveMediaUrl(item.proxy_url || item.url));
-                    const blob = await res.blob();
-                    triggerDownload(blob, `${currentShortcode}_${idx + 1}.jpg`);
-                    if (i < images.length - 1) {
-                        await new Promise(r => setTimeout(r, 300));
-                    }
+            const folderName = getPostFolderName();
+
+            if (typeof window.showDirectoryPicker === 'function') {
+                let parentDir;
+                try {
+                    parentDir = await window.showDirectoryPicker({ mode: 'readwrite' });
+                } catch (err) {
+                    if (err && err.name === 'AbortError') return;
+                    setStatus(`Could not open folder picker: ${err.message}`, 'error');
+                    return;
                 }
-                setStatus(`Downloaded ${images.length} image(s) individually.`, 'success');
-            } catch (err) {
-                setStatus(`Image download failed: ${err.message}`, 'error');
-            } finally {
-                setBulkButtonsDisabled(false);
-                label.textContent = 'Download All Images';
+
+                setBulkButtonsDisabled(true);
+                try {
+                    const subDir = await parentDir.getDirectoryHandle(folderName, { create: true });
+                    for (let i = 0; i < images.length; i++) {
+                        const { item, idx } = images[i];
+                        label.textContent = `Saving ${i + 1}/${images.length}...`;
+                        const res = await fetch(resolveMediaUrl(item.proxy_url || item.url));
+                        if (!res.ok) throw new Error(`HTTP ${res.status} on image ${idx + 1}`);
+                        const blob = await res.blob();
+                        const fileHandle = await subDir.getFileHandle(formatSlideFilename(idx, 'jpg'), { create: true });
+                        const writable = await fileHandle.createWritable();
+                        try {
+                            await writable.write(blob);
+                        } finally {
+                            await writable.close();
+                        }
+                    }
+                    setStatus(`Saved ${images.length} image(s) into folder "${folderName}".`, 'success');
+                } catch (err) {
+                    setStatus(`Folder save failed: ${err.message}`, 'error');
+                } finally {
+                    setBulkButtonsDisabled(false);
+                    label.textContent = 'Download Images Folder';
+                }
+                return;
+            }
+
+            // Fallback for browsers without File System Access API: ZIP with a single folder inside
+            const ok = await downloadItemsAsZip(
+                images,
+                `${folderName}_images.zip`,
+                label,
+                'Download Images Folder',
+                folderName
+            );
+            if (ok) {
+                setStatus(`Saved ${images.length} image(s) inside folder "${folderName}/" in ZIP (direct folder save requires Chrome/Edge desktop).`, 'success');
             }
         }
 
-        async function downloadItemsAsZip(entries, zipName, labelEl, defaultText) {
-            if (!entries.length) return;
+        async function downloadItemsAsZip(entries, zipName, labelEl, defaultText, folderName = getPostFolderName()) {
+            if (!entries.length) return false;
             setBulkButtonsDisabled(true);
             try {
                 const zip = new JSZip();
+                const folder = zip.folder(folderName);
                 for (let i = 0; i < entries.length; i++) {
                     labelEl.textContent = `Packing ${i + 1}/${entries.length}...`;
                     const { item, idx } = entries[i];
                     const ext = item.type === 'video' ? 'mp4' : 'jpg';
                     const res = await fetch(resolveMediaUrl(item.proxy_url || item.url));
+                    if (!res.ok) throw new Error(`HTTP ${res.status} on item ${idx + 1}`);
                     const blob = await res.blob();
-                    zip.file(`${currentShortcode}_${idx + 1}.${ext}`, blob);
+                    folder.file(formatSlideFilename(idx, ext), blob);
                 }
                 labelEl.textContent = 'Generating ZIP...';
                 const content = await zip.generateAsync({ type: 'blob' });
                 triggerDownload(content, zipName);
-                setStatus(`Downloaded ${zipName} (${entries.length} files).`, 'success');
+                setStatus(`Downloaded ${zipName} (${entries.length} files inside folder "${folderName}/").`, 'success');
+                return true;
             } catch (err) {
                 setStatus(`ZIP failed: ${err.message}`, 'error');
+                return false;
             } finally {
                 setBulkButtonsDisabled(false);
                 labelEl.textContent = defaultText;
@@ -2584,21 +2630,25 @@
             const images = currentMedia
                 .map((item, idx) => ({ item, idx }))
                 .filter(entry => entry.item.type !== 'video');
+            const folderName = getPostFolderName();
             downloadItemsAsZip(
                 images,
-                `${currentShortcode}_images.zip`,
+                `${folderName}_images.zip`,
                 document.getElementById('downloadImagesZipLabel'),
-                'Images Only (ZIP)'
+                'Images Only (ZIP)',
+                folderName
             );
         }
 
         function downloadAllZip() {
             const allEntries = currentMedia.map((item, idx) => ({ item, idx }));
+            const folderName = getPostFolderName();
             downloadItemsAsZip(
                 allEntries,
-                `${currentShortcode}_all.zip`,
+                `${folderName}_all.zip`,
                 document.getElementById('downloadAllLabel'),
-                'Download All as ZIP'
+                'Download All as ZIP',
+                folderName
             );
         }
 
