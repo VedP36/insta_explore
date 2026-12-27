@@ -1006,8 +1006,12 @@
 
         .media-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
             gap: 16px;
+        }
+
+        .media-grid.single-media {
+            grid-template-columns: minmax(260px, 340px);
         }
 
         .media-item {
@@ -1082,6 +1086,51 @@
             font-size: 0.8rem;
             font-weight: 600;
             color: var(--text-secondary);
+        }
+
+        .media-actions.video-actions {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 8px;
+        }
+
+        .video-meta-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .video-btn-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+        }
+
+        .video-btn-row .btn-dl {
+            justify-content: center;
+            padding: 7px 8px;
+            font-size: 0.76rem;
+        }
+
+        .video-btn-row .btn-dl.full-span {
+            grid-column: 1 / -1;
+            padding: 8px 10px;
+            font-size: 0.8rem;
+        }
+
+        .btn-dl.primary-dl {
+            background: var(--ig-grad);
+            color: #fff;
+            border-color: transparent;
+        }
+
+        .btn-dl.primary-dl:hover:not(:disabled) {
+            filter: brightness(1.06);
+        }
+
+        .btn-dl:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
         }
 
         .btn-dl {
@@ -2403,6 +2452,7 @@
 
             lightboxImages = [];
             grid.innerHTML = '';
+            grid.classList.toggle('single-media', currentMedia.length === 1);
 
             currentMedia.forEach((item, idx) => {
                 const isVideo = item.type === 'video';
@@ -2438,18 +2488,53 @@
                 stage.appendChild(badge);
 
                 const actions = document.createElement('div');
-                actions.className = 'media-actions';
-                actions.innerHTML = `
-                    <span>Slide ${idx + 1} · ${isVideo ? 'MP4' : 'JPG'}</span>
-                    <button class="btn-dl" onclick="downloadSingle(${idx}, this)">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                            <polyline points="7 10 12 15 17 10"/>
-                            <line x1="12" y1="15" x2="12" y2="3"/>
-                        </svg>
-                        Download
-                    </button>
-                `;
+                if (isVideo) {
+                    actions.className = 'media-actions video-actions';
+                    actions.innerHTML = `
+                        <div class="video-meta-row">
+                            <span>Slide ${idx + 1} · Video / Reel</span>
+                            <span style="font-size:0.7rem;color:var(--muted);">MP4 / MP3</span>
+                        </div>
+                        <div class="video-btn-row">
+                            <button class="btn-dl primary-dl full-span" onclick="downloadVideoFormat(${idx}, 'full', this)">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                    <polyline points="7 10 12 15 17 10"/>
+                                    <line x1="12" y1="15" x2="12" y2="3"/>
+                                </svg>
+                                Full Video (MP4)
+                            </button>
+                            <button class="btn-dl" onclick="downloadVideoFormat(${idx}, 'video', this)" title="Download video without audio">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                                    <polygon points="23 7 16 12 23 17 23 7"/>
+                                    <rect x="1" y="5" width="15" height="14" rx="2"/>
+                                </svg>
+                                MP4 (Muted)
+                            </button>
+                            <button class="btn-dl" onclick="downloadVideoFormat(${idx}, 'audio', this)" title="Extract audio as MP3">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M9 18V5l12-2v13"/>
+                                    <circle cx="6" cy="18" r="3"/>
+                                    <circle cx="18" cy="16" r="3"/>
+                                </svg>
+                                Audio (MP3)
+                            </button>
+                        </div>
+                    `;
+                } else {
+                    actions.className = 'media-actions';
+                    actions.innerHTML = `
+                        <span>Slide ${idx + 1} · JPG</span>
+                        <button class="btn-dl" onclick="downloadSingle(${idx}, this)">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                                <polyline points="7 10 12 15 17 10"/>
+                                <line x1="12" y1="15" x2="12" y2="3"/>
+                            </svg>
+                            Download
+                        </button>
+                    `;
+                }
 
                 card.appendChild(stage);
                 card.appendChild(actions);
@@ -2495,6 +2580,53 @@
                 if (e.key === 'ArrowLeft') stepLightbox(-1);
             }
         });
+
+        async function downloadVideoFormat(index, mode, btn) {
+            const item = currentMedia[index];
+            if (!item || !item.url) return;
+
+            const stem = `${currentShortcode}_${index + 1}`;
+            const filename = mode === 'audio'
+                ? `${stem}.mp3`
+                : mode === 'video'
+                ? `${stem}_video_only.mp4`
+                : `${stem}.mp4`;
+
+            const row = btn ? btn.closest('.video-btn-row') : null;
+            const siblingBtns = row ? Array.from(row.querySelectorAll('button')) : [];
+            const origHtml = btn ? btn.innerHTML : null;
+
+            siblingBtns.forEach(b => { b.disabled = true; });
+            if (btn) btn.textContent = mode === 'audio' ? 'Extracting MP3...' : mode === 'video' ? 'Stripping audio...' : 'Saving...';
+            if (mode !== 'full') {
+                setStatus(mode === 'audio' ? 'Extracting MP3 audio from reel...' : 'Creating muted MP4 video...', 'info');
+            }
+
+            try {
+                const endpoint = `${apiOrigin()}/api/media?url=${encodeURIComponent(item.url)}&mode=${encodeURIComponent(mode)}&name=${encodeURIComponent(stem)}`;
+                const res = await fetch(endpoint);
+                if (!res.ok) {
+                    let msg = `Download failed (HTTP ${res.status})`;
+                    try {
+                        const errData = await res.json();
+                        if (errData && errData.error) msg = errData.error;
+                    } catch {}
+                    throw new Error(msg);
+                }
+                const blob = await res.blob();
+                triggerDownload(blob, filename);
+                if (btn) btn.textContent = 'Saved!';
+                setStatus(`Downloaded ${filename}.`, 'success');
+                setTimeout(() => {
+                    if (btn) btn.innerHTML = origHtml;
+                    siblingBtns.forEach(b => { b.disabled = false; });
+                }, 1400);
+            } catch (err) {
+                setStatus(err.message, 'error');
+                if (btn) btn.innerHTML = origHtml;
+                siblingBtns.forEach(b => { b.disabled = false; });
+            }
+        }
 
         /* Downloads */
         async function downloadSingle(index, btn) {

@@ -1,5 +1,8 @@
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 import requests
 import instaloader
@@ -303,7 +306,152 @@ def translate_caption():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify({"status": "ok", "auth_configured": IG_SESSION_CONFIGURED}), 200
+    return jsonify({
+        "status": "ok",
+        "auth_configured": IG_SESSION_CONFIGURED,
+        "ffmpeg_available": bool(get_ffmpeg_bin()),
+    }), 200
+
+MAX_MEDIA_BYTES = 150 * 1024 * 1024
+
+def get_ffmpeg_bin():
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+def safe_filename_stem(raw_name):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", (raw_name or "").strip()).strip("._")
+    return cleaned[:80] or "instagram_video"
+
+@app.route("/api/media")
+def download_media():
+    media_url = (request.args.get("url") or "").strip()
+    mode = (request.args.get("mode") or "full").strip().lower()
+    stem = safe_filename_stem(request.args.get("name"))
+
+    if not media_url:
+        return jsonify({"error": "Missing url"}), 400
+    parsed = urlparse(media_url)
+    if parsed.scheme not in ("http", "https"):
+        return jsonify({"error": "Invalid url"}), 400
+    if mode not in ("full", "video", "audio"):
+        return jsonify({"error": "Invalid mode. Use full, video, or audio."}), 400
+
+    if mode == "full":
+        try:
+            r = requests.get(media_url, stream=True, timeout=30)
+            if not r.ok:
+                status_code = r.status_code
+                r.close()
+                return jsonify({"error": f"Upstream media error (HTTP {status_code})"}), 502
+            headers = {"Content-Disposition": f'attachment; filename="{stem}.mp4"'}
+            if r.headers.get("Content-Length"):
+                headers["Content-Length"] = r.headers["Content-Length"]
+
+            def stream_full():
+                try:
+                    for chunk in r.iter_content(chunk_size=65536):
+                        if chunk:
+                            yield chunk
+                finally:
+                    r.close()
+
+            return Response(
+                stream_with_context(stream_full()),
+                status=200,
+                content_type=r.headers.get("Content-Type", "video/mp4"),
+                headers=headers,
+            )
+        except requests.RequestException as e:
+            return jsonify({"error": f"Failed to download video: {e}"}), 502
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        return jsonify({"error": "ffmpeg is not installed on this server (required for MP3 / video-only)."}), 503
+
+    tmp_dir = tempfile.TemporaryDirectory(prefix="instagrab_")
+    try:
+        in_path = os.path.join(tmp_dir.name, "input.mp4")
+        total_bytes = 0
+        with requests.get(media_url, stream=True, timeout=60) as r:
+            if not r.ok:
+                tmp_dir.cleanup()
+                return jsonify({"error": f"Upstream media error (HTTP {r.status_code})"}), 502
+            with open(in_path, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_MEDIA_BYTES:
+                        tmp_dir.cleanup()
+                        return jsonify({"error": "Video exceeds the 150 MB processing limit."}), 413
+                    f.write(chunk)
+
+        if mode == "video":
+            out_path = os.path.join(tmp_dir.name, "video_only.mp4")
+            out_name = f"{stem}_video_only.mp4"
+            content_type = "video/mp4"
+            cmd = [
+                ffmpeg_bin, "-y", "-i", in_path,
+                "-c:v", "copy", "-an",
+                "-movflags", "+faststart",
+                out_path,
+            ]
+        else:
+            out_path = os.path.join(tmp_dir.name, "audio.mp3")
+            out_name = f"{stem}.mp3"
+            content_type = "audio/mpeg"
+            cmd = [
+                ffmpeg_bin, "-y", "-i", in_path,
+                "-vn", "-acodec", "libmp3lame", "-q:a", "2",
+                out_path,
+            ]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+            stderr = (proc.stderr or "").lower()
+            tmp_dir.cleanup()
+            if mode == "audio" and ("does not contain any stream" in stderr or "output file does not contain" in stderr):
+                return jsonify({"error": "This video does not have an audio track to extract."}), 422
+            return jsonify({"error": f"ffmpeg failed to convert media ({mode})."}), 500
+
+        out_size = os.path.getsize(out_path)
+        headers = {
+            "Content-Disposition": f'attachment; filename="{out_name}"',
+            "Content-Length": str(out_size),
+        }
+
+        def stream_output():
+            try:
+                with open(out_path, "rb") as f:
+                    while True:
+                        chunk = f.read(65536)
+                        if not chunk:
+                            break
+                        yield chunk
+            finally:
+                tmp_dir.cleanup()
+
+        return Response(
+            stream_with_context(stream_output()),
+            status=200,
+            content_type=content_type,
+            headers=headers,
+        )
+    except requests.RequestException as e:
+        tmp_dir.cleanup()
+        return jsonify({"error": f"Failed to download video: {e}"}), 502
+    except subprocess.TimeoutExpired:
+        tmp_dir.cleanup()
+        return jsonify({"error": "Media conversion timed out."}), 504
+    except Exception as e:
+        tmp_dir.cleanup()
+        return jsonify({"error": str(e)}), 500
 
 @app.route("/api/proxy")
 def proxy_media():
